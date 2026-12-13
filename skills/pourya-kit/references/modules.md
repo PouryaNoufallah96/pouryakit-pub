@@ -16,10 +16,29 @@
 
 Start from the modular monolith template, or grow the monolith into it ([templates.md](templates.md#growing-the-monolith-into-a-modular-monolith)). A new Module sits beside the generated ones.
 
-1. Give the Module a folder under `src/Modules/` with its project, and a Contracts project when other Modules use what it publishes, as Catalog has `Catalog.Contracts`. Its project references `PouryaKit.Modularity` and the Kit packages its Features use.
-2. Write its Composition Root: one public sealed class that implements `IModuleDefinition` ([below](#the-composition-root)).
-3. In `AppHost.cs`, add it beside the others with `modules.Add<…>()` in `AddPouryaKitModules`, and give it its own section in `appsettings.json` when it has settings.
-4. Give it a migration, then migrate it naming its project and its DbContext ([persistence.md](persistence.md#migrations)).
+1. Give the Module a folder under `src/Modules/` with its project, and a Contracts project when other Modules use what it publishes, as Catalog has `Catalog.Contracts`. Its project references `PouryaKit.Modularity` and the Kit packages its Features use, with no version: the solution's `Directory.Build.props` gives it the framework, and `Directory.Packages.props` the version of every package it pins, which are the packages the generated projects reference. A Kit package it does not pin yet, such as `PouryaKit.Email`, fails the restore with `NU1010` until a line at the solution's one Kit version is added there:
+
+```xml
+<PackageVersion Include="PouryaKit.Email" Version="$(PouryaKitVersion)" />
+```
+
+2. Add each project to the solution, and reference the Module's project from the Host's. Without the Host's reference the Host cannot add the Module, and the solution's entry puts it in the solution's build and in the IDE:
+
+```bash
+dotnet sln add --solution-folder src/Modules src/Modules/Sales/Sales/Sales.csproj
+dotnet add src/Acme.Shop.Host reference src/Modules/Sales/Sales/Sales.csproj
+```
+
+3. Write its Composition Root: one public sealed class that implements `IModuleDefinition` ([below](#the-composition-root)).
+4. In `AppHost.cs`, add it beside the others with `modules.Add<…>()` in `AddPouryaKitModules`, and give it its own section in `appsettings.json` when it has settings.
+5. Build the solution, then give the Module its first migration and migrate it, naming its project and its DbContext ([persistence.md](persistence.md#migrations)). `dotnet ef` reads the built projects, so a migration before the first build fails with `NETSDK1004`:
+
+```bash
+dotnet build
+dotnet ef migrations add Initial --project src/Modules/Sales/Sales --startup-project src/Acme.Shop.Host --context SalesDbContext --output-dir Infrastructure/Data/Migrations
+```
+
+The tests take the new Module with no edit: the architecture tests judge every Module the Host composes ([testing.md](testing.md#structure-tests)), so a Feature of it that saves, reads another Module's tables or references another Module fails them, naming its type, and the smoke tests' fixture applies its migrations with the others'.
 
 A tenant-scoped Module also follows [multi-tenancy.md](multi-tenancy.md).
 
@@ -64,7 +83,7 @@ public static WebApplicationBuilder CreateBuilder(string[] args)
 - Implement `IModuleDefinition` once per Module, as a public sealed class with a parameterless constructor. Everything else in the Module stays `internal`, except the ports its Host implements for it with the records they carry ([messaging.md](messaging.md#writing-a-notification-handler)) and the migrations `dotnet-ef` writes; a structure test rejects any other public type ([testing.md](testing.md#structure-tests)).
 - `Configure(ModuleBuilder module)` declares everything the Module needs and offers: its data (`UsePouryaKitPostgres`, `MapPouryaKitUniqueConstraint`, `AddPouryaKitDapper`), its Features (`AddPouryaKitCqrs`, `AddPouryaKitValidation`), its Notification Handlers (`AddPouryaKitNotificationHandlers`), the Integration Events and Snapshots it publishes and the Integration Event Handlers it subscribes (`Publish`, `PublishSnapshot`, `Subscribe`), its endpoints (`AddPouryaKitEndpoints`) and its own services. `ModuleBuilder` is an `IServiceCollection` over the Host's one container, so every registration extension works on it.
 - A Composition Root never names its own Module or its own assembly. `ModuleBuilder` is the Module seam, `IModuleServices` (`PouryaKit.Cqrs`), which gives every Kit registration made on it the Module's definition type, and the Kit finds it at run time, so a helper of yours typed as `IServiceCollection` keeps it:
-  - **Its Features live in its definition's assembly.** `AddPouryaKitCqrs()`, `AddPouryaKitValidation()`, `AddPouryaKitPermissions()`, `AddPouryaKitDapper(connectionName)`, `AddPouryaKitNotificationHandlers()`, `AddPouryaKitEndpoints(prefix)` and `AddPouryaKitLocalization()` with no assembly scan or record the assembly of the class that implements `IModuleDefinition`. Features that live elsewhere are named instead, `module.AddPouryaKitCqrs(typeof(CatalogModule).Assembly, typeof(SharedFeatures).Assembly)`: named assemblies replace the inferred one, in their order.
+  - **Its Features live in its definition's assembly.** `AddPouryaKitCqrs()`, `AddPouryaKitValidation()`, `AddPouryaKitPermissions()`, `AddPouryaKitDapper(connectionName)`, `AddPouryaKitNotificationHandlers()`, `AddPouryaKitEndpoints(prefix)` and `AddPouryaKitLocalization()` with no assembly scan or record the assembly of the class that implements `IModuleDefinition`. Features that live elsewhere are named instead, `module.AddPouryaKitCqrs(typeof(CatalogModule).Assembly, typeof(SharedFeatures).Assembly)`: named assemblies replace the inferred one, in their order. Each assembly belongs to one Module: the architecture tests fail a Composition Root that names another Module's assembly, which stays that Module's, and an assembly two Modules name or define ([testing.md](testing.md#structure-tests)); naming a Contracts project, such as for Dapper's typed IDs, is fine.
   - **Its declarations belong to it.** `Publish`, `Subscribe`, `PublishSnapshot`, `AddPouryaKitNotificationHandlers`, `AddPouryaKitDelayedCommand` and `AddPouryaKitRecurringCommand` on its builder run in the Module: its Unit of Work, its Receipts. Each has a second form that names the Module, `builder.Services.Subscribe<ProductCreatedV1, AuditHandler>("inventory.audit", typeof(InventoryModule))`, for the Host's composition when it declares on a Module's behalf; named on another Module's builder it throws while the Host is composed, and naming a Module the Host never adds fails the Host's build.
 - The Unit of Work registered on a Module's builder becomes that Module's own; every other registration goes into the Host's container as it is. The persistence and messaging packages key the Module's Receipts and idempotency store by the Module too, so an Operation keeps its Receipts and keys in its own Module's store, whatever write model another Module has and in whichever order the Host calls `AddPouryaKitModules` and `UsePouryaKitWolverine`.
 - The Host adds each Module once: `builder.AddPouryaKitModules(modules => modules.Add<CatalogModule>().Add<InventoryModule>().Add<BillingModule>())`. That runs each Composition Root and registers the Module's Gateway.

@@ -1,4 +1,4 @@
-![PouryaKit, modular monoliths whose Feature code holds only business behaviour](https://raw.githubusercontent.com/PouryaNoufallah96/pouryakit-pub/assets-v1/assets/kit.png)
+![PouryaKit, modular monoliths whose Feature code holds only business behaviour](https://raw.githubusercontent.com/PouryaNoufallah96/pouryakit-pub/assets-v7/assets/kit.png)
 
 # PouryaKit
 
